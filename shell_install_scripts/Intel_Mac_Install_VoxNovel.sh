@@ -1,7 +1,99 @@
 #!/bin/bash
 
+set -euo pipefail
+
 # Estimate total storage required
 total_storage_required="~7.89 GB"
+
+CONDA_BIN=""
+REPO_DIR=""
+
+brew_require() {
+    local package=$1
+    if ! brew list --formula "$package" >/dev/null 2>&1 && ! brew list --cask "$package" >/dev/null 2>&1; then
+        brew install "$package"
+    fi
+}
+
+find_conda_bin() {
+    local candidates=(
+        "${CONDA_EXE:-}"
+        "$(command -v conda 2>/dev/null || true)"
+        "$HOME/miniconda3/bin/conda"
+        "$HOME/miniconda/bin/conda"
+        "$HOME/anaconda3/bin/conda"
+        "$HOME/anaconda/bin/conda"
+        "/opt/homebrew/Caskroom/miniconda/base/bin/conda"
+        "/opt/homebrew/anaconda3/bin/conda"
+        "/usr/local/Caskroom/miniconda/base/bin/conda"
+        "/usr/local/anaconda3/bin/conda"
+    )
+
+    local candidate
+    for candidate in "${candidates[@]}"; do
+        if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+            CONDA_BIN="$candidate"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+activate_conda() {
+    if [ -n "${CONDA_BIN:-}" ]; then
+        local conda_root
+        conda_root="$(cd "$(dirname "$CONDA_BIN")/.." && pwd)"
+        local conda_sh="$conda_root/etc/profile.d/conda.sh"
+
+        if [ -f "$conda_sh" ]; then
+            # shellcheck disable=SC1090
+            source "$conda_sh"
+            return 0
+        fi
+    fi
+
+    local conda_sh_candidates=(
+        "$HOME/miniconda3/etc/profile.d/conda.sh"
+        "$HOME/miniconda/etc/profile.d/conda.sh"
+        "$HOME/anaconda3/etc/profile.d/conda.sh"
+        "$HOME/anaconda/etc/profile.d/conda.sh"
+        "/opt/homebrew/Caskroom/miniconda/base/etc/profile.d/conda.sh"
+        "/opt/homebrew/anaconda3/etc/profile.d/conda.sh"
+        "/usr/local/Caskroom/miniconda/base/etc/profile.d/conda.sh"
+        "/usr/local/anaconda3/etc/profile.d/conda.sh"
+    )
+
+    local conda_sh
+    for conda_sh in "${conda_sh_candidates[@]}"; do
+        if [ -f "$conda_sh" ]; then
+            # shellcheck disable=SC1090
+            source "$conda_sh"
+            return 0
+        fi
+    done
+
+    echo "Conda initialization script not found. Please ensure Conda is installed."
+    exit 1
+}
+
+ensure_repo_checkout() {
+    if git -C "$PWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        local remote_url
+        remote_url="$(git -C "$PWD" remote get-url origin 2>/dev/null || true)"
+        if [[ "$remote_url" == *VoxNovel.git ]]; then
+            REPO_DIR="$(git -C "$PWD" rev-parse --show-toplevel)"
+            cd "$REPO_DIR"
+            return 0
+        fi
+    fi
+
+    REPO_DIR="$HOME/VoxNovel"
+    if [ ! -d "$REPO_DIR/.git" ]; then
+        git clone https://github.com/DrewThomasson/VoxNovel.git "$REPO_DIR"
+    fi
+    cd "$REPO_DIR"
+}
 
 # Inform the user about the installation details and estimated storage usage
 echo "This script will install the following components for VoxNovel and will take up approximately $total_storage_required of storage:"
@@ -27,15 +119,10 @@ fi
 
 echo "Starting the installation..."
 
-
-
-
-
-
-
-# Install Homebrew
-echo "Installing/updating homebrew..."
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+if ! command -v brew >/dev/null; then
+    echo "Installing/updating homebrew..."
+    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+fi
 
 # Check if Miniconda is installed by checking if conda command is recognized
 if ! command -v conda &> /dev/null
@@ -50,7 +137,7 @@ then
         mkdir -p ~/miniconda3
         
         # Download Miniconda installer
-        curl https://repo.anaconda.com/miniconda/Miniconda3-latest-MacOSX-arm64.sh -o ~/miniconda3/miniconda.sh
+        curl https://repo.anaconda.com/miniconda/Miniconda3-latest-MacOSX-x86_64.sh -o ~/miniconda3/miniconda.sh
         
         # Install Miniconda
         bash ~/miniconda3/miniconda.sh -b -u -p ~/miniconda3
@@ -61,10 +148,8 @@ then
         # Initialize conda for bash and zsh
         ~/miniconda3/bin/conda init bash
         ~/miniconda3/bin/conda init zsh
-        
-        # Source the shell to make conda available in this session
-        source ~/.bash_profile
-        source ~/.zshrc
+
+        CONDA_BIN="$HOME/miniconda3/bin/conda"
         
         echo "Miniconda installation completed."
     else
@@ -75,57 +160,25 @@ else
     echo "Miniconda is already installed."
 fi
 
+if [ -z "${CONDA_BIN:-}" ]; then
+    find_conda_bin || {
+        echo "Conda executable not found after installation. Please ensure Conda is installed."
+        exit 1
+    }
+fi
+
+activate_conda
+
 
 # Install necessary packages with Homebrew
 echo "Installing Calibre and ffmpeg"
-brew install calibre
-brew install ffmpeg
-brew install git
-brew install espeak-ng
+brew_require calibre
+brew_require ffmpeg
+brew_require git
+brew_require espeak-ng
 
 # Create and activate the VoxNovel conda environment
-conda create --name VoxNovel python=3.10 -y
-
-
-
-
-
-
-
-#This part will attempt to actiate conda by finding the conda.sh file, so it won't depend on if miniconda is called miniconda3 or miniconda or something else,
-
-# Define potential base directories
-BASE_DIRS=("$HOME" "/opt" "/usr/local")
-
-# Initialize a flag to track if Conda was found
-CONDA_FOUND=false
-
-# Loop through each base directory and look for conda.sh
-for BASE_DIR in "${BASE_DIRS[@]}"; do
-    if [ -f "$BASE_DIR/miniconda3/etc/profile.d/conda.sh" ]; then
-        source "$BASE_DIR/miniconda3/etc/profile.d/conda.sh"
-        CONDA_FOUND=true
-        break
-    elif [ -f "$BASE_DIR/miniconda/etc/profile.d/conda.sh" ]; then
-        source "$BASE_DIR/miniconda/etc/profile.d/conda.sh"
-        CONDA_FOUND=true
-        break
-    elif [ -f "$BASE_DIR/anaconda3/etc/profile.d/conda.sh" ]; then
-        source "$BASE_DIR/anaconda3/etc/profile.d/conda.sh"
-        CONDA_FOUND=true
-        break
-    elif [ -f "$BASE_DIR/anaconda/etc/profile.d/conda.sh" ]; then
-        source "$BASE_DIR/anaconda/etc/profile.d/conda.sh"
-        CONDA_FOUND=true
-        break
-    fi
-done
-
-# Check if Conda was found and sourced
-if [ "$CONDA_FOUND" = false ]; then
-    echo "Conda initialization script not found. Please ensure Conda is installed."
-    exit 1
-fi
+"$CONDA_BIN" create --name VoxNovel python=3.10 -y
 
 # Activate the VoxNovel environment
 conda activate VoxNovel
@@ -141,10 +194,7 @@ python --version  # This should show the Python version in the VoxNovel env
 
 
 
-# Clone the VoxNovel repository and navigate to the directory
-cd ~
-git clone https://github.com/DrewThomasson/VoxNovel.git
-cd VoxNovel
+ensure_repo_checkout
 
 # Install Python packages
 pip install styletts2
@@ -284,4 +334,3 @@ echo "You can manually delete the dektop shortcut if you want."
 
 
 echo "VoxNovel Install FINISHED! (You can close out of this window now)"
-
